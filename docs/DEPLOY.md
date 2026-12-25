@@ -54,6 +54,8 @@ Set **`REZN_PRODUCTION=true`** on the API — the master switch that forbids all
 | `REZN_CORS_ORIGINS=https://<your-frontend>.vercel.app` | Allow the deployed UI |
 | `REZN_RATE_LIMIT_PER_MIN=5` | Per-IP cap on the LLM-spending endpoints (`/api/batches`, `/refine`, `/variant`) |
 | `REZN_RATE_LIMIT_PER_DAY=50` | Per-IP daily cap. `REZN_RATE_LIMIT_DISABLED=true` turns limiting off |
+| `REZN_CLIENT_IP_HEADER` | Header the limiter reads the client IP from. Not needed on Railway (`X-Real-IP`, which its edge overwrites, is used automatically). On any other host, name a header **that host's proxy overwrites** (e.g. `Fly-Client-IP`); never `X-Forwarded-For`. Unset, all callers behind a proxy share one budget |
+| `REZN_ARTIFACT_TTL_SECONDS=604800` | Delete a batch's audio/MIDI files once they are this old **and** the batch has expired from Redis. Runs after each new batch. Unset or `0` keeps files forever |
 
 > The full var lists ready to paste live in `deploy/railway.env.example` (backend) and
 > `deploy/vercel.env.example` (frontend).
@@ -63,7 +65,7 @@ Set **`REZN_PRODUCTION=true`** on the API — the master switch that forbids all
 ### API → Railway (recommended) or any container host
 
 The repo `Dockerfile` builds it (its `CMD` honors `$PORT`). For **Railway**, `railway.json`
-already pins the Dockerfile build, the `/health` healthcheck, restart policy, and a single
+already pins the Dockerfile build, the `/health` healthcheck (503 while a required Redis is unreachable), restart policy, and a single
 replica:
 
 ```bash

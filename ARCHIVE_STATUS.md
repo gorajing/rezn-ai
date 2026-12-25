@@ -2,6 +2,10 @@
 
 Status date: 2026-07-28
 
+> Update 2026-12-25: at the owner's request the P1-P3 code backlog was implemented after this
+> receipt; see "Backlog status" in `docs/HANDOFF.md`. The hosting status below still stands:
+> nothing was redeployed.
+
 ## Decision
 
 Preserve `rezn-ai` as an award-winning hackathon case study. Do not treat it as

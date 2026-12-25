@@ -596,9 +596,10 @@ Optional real Redis integration tests use:
 REZN_TEST_REDIS_URL=redis://localhost:6379/15 pytest -m integration
 ```
 
-GitHub Actions currently runs `uv sync --extra dev` and `uv run --extra dev
-pytest -q` on pushes to `main` and pull requests. Frontend lint and production
-build are available locally but are not currently part of CI.
+Frontend tests (Vitest, under `app/**/__tests__`) run with `npm test`.
+
+GitHub Actions runs the Python suite, and the frontend lint, tests and production
+build, on pushes to `main` and pull requests.
 
 The tests cover API batches and curation, conductor behavior, Redis store parity
 and TTLs, cleanup, sound profiles, policy updates, self-improvement runthroughs,

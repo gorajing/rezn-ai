@@ -10,7 +10,8 @@ const COLORS: Record<ServiceState, string> = {
 
 export function StatusDot({ state, pulse = true }: { state: ServiceState; pulse?: boolean }) {
   const color = COLORS[state];
-  const animate = pulse && state !== "off";
+  // Only a confirmed-healthy service pulses; "warn" also covers "still checking".
+  const animate = pulse && (state === "ok" || state === "live");
   return (
     <span className="relative grid h-2.5 w-2.5 place-items-center">
       {animate && (

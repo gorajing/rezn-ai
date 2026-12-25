@@ -19,13 +19,15 @@ import type {
   ServiceStatus,
 } from "./types";
 import { DEFAULT_BRIEF, INITIAL_EVENTS, INITIAL_MESSAGES, uid, type ExamplePrompt } from "./ui-defaults";
-import { api, API_BASE, agentLanesFromEvents, rankCandidates, type ApiBatch, type ApiEvent } from "../lib/api";
+import { api, API_BASE, agentLanesFromEvents, rankCandidates, toUiCandidate, type ApiBatch, type ApiEvent } from "../lib/api";
 import { TopBar } from "./components/TopBar";
 import { ChatPanel } from "./components/ChatPanel";
 import { CandidateBoard, type ActiveBrief } from "./components/CandidateBoard";
 import { SystemStatus } from "./components/SystemStatus";
 import { AgentRoom } from "./components/AgentRoom";
 import { ActivityFeed } from "./components/ActivityFeed";
+import { MobileTabs, type MobileView } from "./components/MobileTabs";
+import { useBatchPoller, type PollStop } from "./useBatchPoller";
 import { CopilotBridge, type CopilotActionsApi } from "./CopilotBridge";
 
 // The CopilotKit AI chat is off unless explicitly enabled: it needs a chat-capable
@@ -35,7 +37,7 @@ import { CopilotBridge, type CopilotActionsApi } from "./CopilotBridge";
 const CHAT_ENABLED = process.env.NEXT_PUBLIC_ENABLE_CHAT === "true";
 
 const DEFAULT_SERVICES: ServiceStatus[] = [
-  { id: "engine", label: "REZN Engine", state: "ok", detail: "Clean-room synthesis" },
+  { id: "engine", label: "REZN Engine", state: "warn", detail: "Checking…" },
   { id: "redis", label: "Redis", state: "warn", detail: "Checking…" },
   { id: "weave", label: "Weave", state: "warn", detail: "Checking…" },
   { id: "inference", label: "W&B Inference", state: "warn", detail: "Checking…" },
@@ -51,7 +53,9 @@ const LEVEL_BY_TYPE: Record<string, EventLevel> = {
   "batch.ranked": "success",
   "candidate.approved": "success",
   "candidate.rejected": "warn",
-  "candidate.variant": "agent",
+  "candidate.variant": "success",
+  "candidate.variant_failed": "warn",
+  "batch.failed": "warn",
   "batch.final_selected": "success",
   "refine.started": "agent",
   "refine.improved": "success",
@@ -65,12 +69,18 @@ export function ControlRoom() {
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [batchStatus, setBatchStatus] = useState<BatchStatus>("idle");
   const [batchId, setBatchId] = useState<string | null>(null);
+  // The batch whose generation is being waited for. Separate from batchId, which is still
+  // the previous batch until the API answers a generate or refine request.
+  const [runningBatchId, setRunningBatchId] = useState<string | null>(null);
+  const [mobileView, setMobileView] = useState<MobileView>("board");
   const [prompt, setPrompt] = useState<string | null>(null);
   const [activeBrief, setActiveBrief] = useState<ActiveBrief | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [services, setServices] = useState<ServiceStatus[]>(DEFAULT_SERVICES);
   const [agentActions, setAgentActions] = useState<AgentAction[]>([]);
   const [agents, setAgents] = useState<AgentLane[]>([]);
+  const variantRequests = useRef<Set<string>>(new Set()); // parents with a request in flight
+  const variantDone = useRef<Map<string, (status?: "done" | "error") => void>>(new Map());
   const seenEvents = useRef<Set<string>>(new Set());
 
   const pushEvent = useCallback((level: EventLevel, message: string) => {
@@ -139,7 +149,10 @@ export function ControlRoom() {
           { id: "inference", label: "W&B Inference", state: on("live_inference") ? "ok" : "off", detail: on("live_inference") ? "Composer / critic agents" : "Inference off" },
         ]);
       })
-      .catch(() => pushEvent("warn", `API not reachable at ${API_BASE} — start the backend (uvicorn) on :8000`));
+      .catch(() => {
+        setServices(DEFAULT_SERVICES.map((s) => ({ ...s, state: "off", detail: "API not reachable" })));
+        pushEvent("warn", `API not reachable at ${API_BASE} — start the backend (uvicorn) on :8000`);
+      });
   }, [pushEvent]);
 
   const findLabel = useCallback(
@@ -161,6 +174,8 @@ export function ControlRoom() {
       setPrompt(text);
       setActiveBrief({ genre: controls?.genre, key: c.key, mode: c.mode, tempo: c.tempo });
       setBatchStatus("generating");
+      setRunningBatchId(null);
+      setMobileView("board");
       setCandidates([]);
       setAgents([]);
       setPlayingId(null);
@@ -182,6 +197,7 @@ export function ControlRoom() {
         // The batch returns 'running' and generates asynchronously; register it so the
         // poller (below) applies candidates as they land and posts the summary when ranked.
         applyBatch(batch);
+        setRunningBatchId(batch.batch_id);
       } catch (err) {
         doneEmbed("error");
         doneGen("error");
@@ -193,55 +209,70 @@ export function ControlRoom() {
     [batchStatus, applyBatch, pushEvent, say, trackAction],
   );
 
-  // ── Async generation: poll the running batch until it ranks ─────────────────
+  // ── Async generation: poll until the batch ranks and every variant has landed ─
   // The API generates in the background, so a fresh batch starts 'running' with no
-  // candidates. Poll it, applying candidates as they appear, until ranked or failed.
-  const summarizedRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (batchStatus !== "generating" || !batchId) return;
-    let active = true;
-    const poll = async () => {
-      let batch: ApiBatch;
-      try {
-        batch = await api.getBatch(batchId);
-      } catch {
-        return; // transient blip — keep polling
-      }
-      if (!active) return;
+  // candidates, and a fresh variant starts as a 'generating' placeholder in its batch.
+  const variantPending = candidates.some((c) => c.status === "generating");
+  const pollId = batchStatus === "generating" ? runningBatchId : variantPending ? batchId : null;
+
+  const finishBatch = useCallback(
+    (batch: ApiBatch) => {
+      setBatchStatus("ranked");
+      const top = rankCandidates(batch.candidates)[0];
+      if (!top) return;
+      setActiveBrief((b) => ({ genre: b?.genre, key: top.key, mode: top.mode, tempo: top.tempo }));
+      const score = Math.round(top.score * 100);
+      say(
+        "assistant",
+        batch.parent_batch_id
+          ? `Refined batch ready — weighted toward what you approved. "${top.label}" now leads at ${score}.`
+          : `Generated ${batch.candidates.length} candidates. "${top.label}" leads at ${score}. Listen and curate — approve, reject, or request a variant.`,
+      );
+    },
+    [say],
+  );
+
+  const settleVariant = useCallback((id: string, status: "done" | "error") => {
+    variantDone.current.get(id)?.(status);
+    variantDone.current.delete(id);
+  }, []);
+
+  const handlePolledBatch = useCallback(
+    (batch: ApiBatch) => {
       applyBatch(batch);
-      if (batch.status === "ranked" || batch.status === "completed") {
-        setBatchStatus("ranked");
-        if (summarizedRef.current !== batchId) {
-          summarizedRef.current = batchId;
-          const top = rankCandidates(batch.candidates)[0];
-          if (top) {
-            setActiveBrief((b) => ({ genre: b?.genre, key: top.key, mode: top.mode, tempo: top.tempo }));
-            say(
-              "assistant",
-              batch.parent_batch_id
-                ? `Refined batch ready — weighted toward what you approved. "${top.label}" now leads at ${Math.round(
-                    top.score * 100,
-                  )}.`
-                : `Generated ${batch.candidates.length} candidates. "${top.label}" leads at ${Math.round(
-                    top.score * 100,
-                  )}. Listen and curate — approve, reject, or request a variant.`,
-            );
-          }
-        }
-      } else if (batch.status === "failed" && summarizedRef.current !== batchId) {
-        summarizedRef.current = batchId;
+      for (const c of batch.candidates) {
+        if (c.status !== "generating") settleVariant(c.candidate_id, c.status === "failed" ? "error" : "done");
+      }
+      if (batchStatus !== "generating") return; // only a variant was pending
+      if (batch.status === "ranked" || batch.status === "completed") finishBatch(batch);
+      else if (batch.status === "failed") {
         setBatchStatus("idle");
         pushEvent("warn", "Generation failed — please try again.");
         say("assistant", "Generation failed — please try again.");
       }
-    };
-    poll();
-    const timer = setInterval(poll, 2000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [batchStatus, batchId, applyBatch, pushEvent, say]);
+    },
+    [applyBatch, batchStatus, finishBatch, pushEvent, say, settleVariant],
+  );
+
+  const handlePollStop = useCallback(
+    (reason: PollStop) => {
+      const why =
+        reason === "expired"
+          ? "This batch has expired on the server."
+          : "The server stopped making progress on this.";
+      for (const id of [...variantDone.current.keys()]) settleVariant(id, "error");
+      setCandidates((prev) => prev.map((c) => (c.status === "generating" ? { ...c, status: "failed" } : c)));
+      if (batchStatus === "generating") {
+        setBatchStatus("idle");
+        setRunningBatchId(null);
+      }
+      pushEvent("warn", `${why} Please try again.`);
+      say("assistant", `${why} Please try again.`);
+    },
+    [batchStatus, pushEvent, say, settleVariant],
+  );
+
+  useBatchPoller({ batchId: pollId, onBatch: handlePolledBatch, onStop: handlePollStop });
 
   // A starter chip generates with its own genre/key/mode/tempo (not the defaults),
   // and syncs the brief readout to match.
@@ -287,24 +318,30 @@ export function ControlRoom() {
   // ── Step 4: learn — per-candidate variant ────────────────────────────────────
   const handleVariant = useCallback(
     async (id: string, note = "more energy", source: AgentAction["source"] = "ui") => {
-      if (!batchId) return;
-      const label = findLabel(id);
+      const parent = candidates.find((c) => c.id === id);
+      if (!parent || variantRequests.current.has(id)) return;
+      variantRequests.current.add(id);
       setCandidates((prev) => prev.map((c) => (c.id === id ? { ...c, status: "variant_requested" } : c)));
-      pushEvent("agent", `Refining a variant of ${label}…`);
-      say("assistant", `On it — composing a refined variant of "${label}"${note ? ` (${note})` : ""}.`);
-      const done = trackAction("generateVariant", `Composing variant of ${label}`, source);
+      pushEvent("agent", `Refining a variant of ${parent.label}…`);
+      say("assistant", `On it — composing a refined variant of "${parent.label}"${note ? ` (${note})` : ""}.`);
+      const done = trackAction("generateVariant", `Composing variant of ${parent.label}`, source);
       try {
-        await api.variant(id, note);
-        const batch = await api.getBatch(batchId);
-        applyBatch(batch);
-        pushEvent("success", `Refined variant of ${label} ready`);
-        done();
+        // Returns a 'generating' placeholder; adding it to the board starts the poller,
+        // which replaces it with the finished variant.
+        const child = await api.variant(id, note);
+        variantDone.current.set(child.candidate_id, done);
+        setCandidates((prev) =>
+          prev.some((c) => c.id === id) ? [...prev, toUiCandidate(child, prev.length + 1)] : prev,
+        );
       } catch (err) {
         done("error");
+        setCandidates((prev) => prev.map((c) => (c.id === id ? { ...c, status: parent.status } : c)));
         pushEvent("warn", `Variant failed: ${(err as Error).message}`);
+      } finally {
+        variantRequests.current.delete(id);
       }
     },
-    [batchId, findLabel, applyBatch, pushEvent, say, trackAction],
+    [candidates, pushEvent, say, trackAction],
   );
 
   // ── Step 4 (batch): refine the whole batch from approvals/rejections ─────────
@@ -312,6 +349,8 @@ export function ControlRoom() {
     async (source: AgentAction["source"] = "ui") => {
       if (!batchId) return;
       setBatchStatus("generating");
+      setRunningBatchId(null);
+      setMobileView("board");
       setPlayingId(null);
       pushEvent("agent", "Refining the next batch from your approvals & rejections…");
       say("assistant", "Learning from your feedback — generating the next iteration.");
@@ -325,6 +364,7 @@ export function ControlRoom() {
         // The child starts 'running' and generates asynchronously; register it so the
         // poller fills in candidates and posts the summary when it ranks.
         applyBatch(child);
+        setRunningBatchId(child.batch_id);
       } catch (err) {
         doneFb("error");
         doneRefine("error");
@@ -373,12 +413,22 @@ export function ControlRoom() {
     [],
   );
 
+  const handleAudioError = useCallback(
+    (id: string, message: string) => {
+      setPlayingId((cur) => (cur === id ? null : cur));
+      pushEvent("warn", `${findLabel(id)}: ${message}`);
+    },
+    [findLabel, pushEvent],
+  );
+
   const handleNewBatch = useCallback(() => {
     setBatchStatus("idle");
     setCandidates([]);
     setAgents([]);
     setPrompt(null);
     setBatchId(null);
+    setRunningBatchId(null);
+    setMobileView("board");
     setPlayingId(null);
     pushEvent("info", "New batch — ready for a brief");
     say("assistant", "Ready for a new brief. What should we make next?");
@@ -452,13 +502,14 @@ export function ControlRoom() {
 
       <div className="flex min-h-0 flex-1">
         <ChatPanel
+          className={mobileView === "studio" ? "flex" : "hidden"}
           messages={messages}
           busy={batchStatus === "generating"}
           agentActions={agentActions}
           onSubmit={(text) => handleSubmit(text, "ui")}
         />
 
-        <main className="flex min-w-0 flex-1 flex-col">
+        <main className={`${mobileView === "board" ? "flex" : "hidden"} min-w-0 flex-1 flex-col lg:flex`}>
           <CandidateBoard
             batchStatus={batchStatus}
             prompt={prompt}
@@ -475,15 +526,20 @@ export function ControlRoom() {
             onVariant={handleVariant}
             onTrace={handleTrace}
             onSelectFinal={handleSelectFinal}
+            onAudioError={handleAudioError}
           />
         </main>
 
-        <aside className="hidden w-[280px] shrink-0 flex-col gap-5 border-l border-line bg-surface p-5 lg:flex">
+        <aside
+          className={`${mobileView === "activity" ? "flex" : "hidden"} w-full flex-col gap-5 overflow-y-auto max-lg:*:shrink-0 bg-surface p-5 lg:flex lg:w-[280px] lg:shrink-0 lg:overflow-visible lg:border-l lg:border-line`}
+        >
           <SystemStatus services={services} />
           <AgentRoom agents={agents} />
-          <ActivityFeed events={events} />
+          <ActivityFeed events={events} live={pollId !== null} />
         </aside>
       </div>
+
+      <MobileTabs view={mobileView} onChange={setMobileView} />
     </div>
   );
 }

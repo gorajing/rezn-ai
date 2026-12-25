@@ -5,6 +5,7 @@ import type { AgentAction, ChatMessage } from "../types";
 import { CheckIcon, ChevronDownIcon, SendIcon, SparkIcon, XIcon } from "./icons";
 
 type ChatPanelProps = {
+  className?: string; // display class below lg; the panel always shows from lg up
   messages: ChatMessage[];
   busy: boolean;
   agentActions: AgentAction[];
@@ -16,7 +17,7 @@ function fmtDur(a: AgentAction): string {
   return `${((a.durationMs ?? 0) / 1000).toFixed(1)}s`;
 }
 
-export function ChatPanel({ messages, busy, agentActions, onSubmit }: ChatPanelProps) {
+export function ChatPanel({ className = "flex", messages, busy, agentActions, onSubmit }: ChatPanelProps) {
   const [value, setValue] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -41,7 +42,9 @@ export function ChatPanel({ messages, busy, agentActions, onSubmit }: ChatPanelP
   }
 
   return (
-    <aside className="flex w-[360px] shrink-0 flex-col border-r border-line bg-surface">
+    <aside
+      className={`${className} w-full flex-col bg-surface lg:flex lg:w-[360px] lg:shrink-0 lg:border-r lg:border-line`}
+    >
       {/* Header */}
       <div className="flex items-center gap-3 border-b border-line px-5 py-4">
         <span className="grid h-8 w-8 place-items-center rounded-full bg-accent-dim text-accent">
@@ -111,7 +114,7 @@ export function ChatPanel({ messages, busy, agentActions, onSubmit }: ChatPanelP
             }}
             rows={1}
             placeholder="Describe the music you want…"
-            className="max-h-32 min-h-[24px] flex-1 resize-none bg-transparent px-1.5 py-1 text-sm text-fg placeholder:text-subtle focus:outline-none"
+            className="max-h-32 min-h-[24px] flex-1 resize-none bg-transparent px-1.5 py-1 text-base text-fg placeholder:text-subtle focus:outline-none lg:text-sm"
           />
           <button
             onClick={submit}

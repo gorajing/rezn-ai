@@ -199,6 +199,16 @@ export function agentLanesFromEvents(events: ApiEvent[]): AgentLane[] {
 }
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    detail: string,
+  ) {
+    super(`${status} ${detail}`);
+    this.name = "ApiError";
+  }
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -212,7 +222,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* non-JSON error body */
     }
-    throw new Error(`${res.status} ${detail}`);
+    throw new ApiError(res.status, detail);
   }
   return (await res.json()) as T;
 }

@@ -23,7 +23,12 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid4().hex[:12]}"
 
 
-CandidateStatus = Literal["generated", "approved", "rejected", "variant_requested", "final"]
+CandidateStatus = Literal[
+    "generating", "generated", "approved", "rejected", "variant_requested", "final", "failed"
+]
+# A variant placeholder has no music behind it while it renders, or after its render
+# failed: it cannot be curated, ranked for refinement, or picked as final.
+UNRENDERED_STATUSES: tuple[str, ...] = ("generating", "failed")
 BatchStatus = Literal["running", "ranked", "completed", "failed"]
 
 

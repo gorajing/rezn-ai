@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { Candidate, CandidateStatus } from "../types";
 import { API_BASE } from "../../lib/api";
 import { Waveform } from "./Waveform";
@@ -16,7 +16,10 @@ const STRATEGY_BLURB: Record<string, string> = Object.fromEntries(
 
 const WAVEFORM_BARS = 44;
 
-const STATUS_PILL: Record<CandidateStatus, { label: string; cls: string }> = {
+// Statuses with music behind them; the others render as a PendingCard.
+type RenderedStatus = Exclude<CandidateStatus, "generating" | "failed">;
+
+const STATUS_PILL: Record<RenderedStatus, { label: string; cls: string }> = {
   generated: { label: "New", cls: "border-line-2 bg-surface-2 text-muted" },
   approved: { label: "Approved", cls: "border-good/30 bg-good/10 text-good" },
   rejected: { label: "Rejected", cls: "border-bad/30 bg-bad/10 text-bad" },
@@ -33,23 +36,27 @@ function fmt(sec: number): string {
 type CandidateCardProps = {
   candidate: Candidate;
   playing: boolean;
+  variantPending: boolean;
   onTogglePlay: () => void;
   onApprove: () => void;
   onReject: () => void;
   onVariant: () => void;
   onTrace: () => void;
   onSelectFinal: () => void;
+  onAudioError: (message: string) => void;
 };
 
 export function CandidateCard({
   candidate,
   playing,
+  variantPending,
   onTogglePlay,
   onApprove,
   onReject,
   onVariant,
   onTrace,
   onSelectFinal,
+  onAudioError,
 }: CandidateCardProps) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -60,7 +67,11 @@ export function CandidateCard({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const sourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const levelsRef = useRef<number[]>(Array(WAVEFORM_BARS).fill(0));
-  const hasAudio = Boolean(candidate.audioUrl);
+  // "analysed" loads with CORS so the waveform can read the signal. If that load fails the
+  // element is remounted "plain" (no CORS, no analyser); if that fails too, there is no
+  // audio to play and the card says so.
+  const [audioMode, setAudioMode] = useState<"analysed" | "plain" | "failed">("analysed");
+  const hasAudio = Boolean(candidate.audioUrl) && audioMode !== "failed";
   const hasDetail = Boolean(candidate.scoreDetail);
   const isFinal = candidate.status === "final";
   const isRejected = candidate.status === "rejected";
@@ -73,22 +84,34 @@ export function CandidateCard({
 
   // Seek to a 0..1 fraction of the track (waveform click / keyboard).
   const seekToFraction = (fraction: number) => {
-    const frac = Math.max(0, Math.min(1, fraction));
     const el = audioRef.current;
-    if (hasAudio && el && Number.isFinite(el.duration) && el.duration > 0) {
-      el.currentTime = frac * el.duration;
-      setCurrentTime(el.currentTime);
-    } else {
-      setCurrentTime(frac * effectiveDuration);
-    }
+    if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    el.currentTime = Math.max(0, Math.min(1, fraction)) * el.duration;
+    setCurrentTime(el.currentTime);
   };
+
+  const handleAudioError = () => {
+    if (audioMode === "analysed") {
+      setAudioMode("plain");
+      return;
+    }
+    setAudioMode("failed");
+    onAudioError("preview unavailable — the audio file could not be loaded.");
+  };
+
+  const reportPlayError = useEffectEvent((err: unknown) => {
+    // Pausing or remounting mid-load aborts play(); a bad source fires onError instead.
+    const name = (err as DOMException | undefined)?.name;
+    if (name === "AbortError" || name === "NotSupportedError") return;
+    onAudioError("playback was blocked by the browser. Press play again.");
+  });
 
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
-    if (playing) el.play().catch(() => undefined);
+    if (playing) el.play().catch((err: unknown) => reportPlayError(err));
     else el.pause();
-  }, [playing]);
+  }, [playing, audioMode]);
 
   // Keep duration + currentTime synced to the real element on every relevant
   // event so the timeline and labels track the song even while paused or seeking.
@@ -110,21 +133,10 @@ export function CandidateCard({
       el.removeEventListener("timeupdate", syncTime);
       el.removeEventListener("seeked", syncTime);
     };
-  }, [hasAudio, candidate.audioUrl]);
-
-  // No-audio preview: simulate playback against the reported duration.
-  useEffect(() => {
-    if (hasAudio) return;
-    if (!playing) return;
-    const total = candidate.durationSec || 12;
-    const id = setInterval(() => {
-      setCurrentTime((t) => (t >= total ? 0 : Math.min(total, t + 0.25)));
-    }, 250);
-    return () => clearInterval(id);
-  }, [hasAudio, playing, candidate.durationSec]);
+  }, [hasAudio, audioMode, candidate.audioUrl]);
 
   useEffect(() => {
-    if (!hasAudio) return;
+    if (audioMode !== "analysed") return;
 
     const el = audioRef.current;
     if (!el || !playing) return;
@@ -142,17 +154,8 @@ export function CandidateCard({
     if (!analyserRef.current) {
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.86;
       analyserRef.current = analyser;
     }
-
-    if (!sourceRef.current) {
-      sourceRef.current = ctx.createMediaElementSource(el);
-      sourceRef.current.connect(analyserRef.current);
-      analyserRef.current.connect(ctx.destination);
-    }
-
-    void ctx.resume();
 
     const analyser = analyserRef.current;
     const timeData = new Uint8Array(analyser.fftSize);
@@ -190,13 +193,27 @@ export function CandidateCard({
       frame = requestAnimationFrame(tick);
     };
 
-    frame = requestAnimationFrame(tick);
+    // Routing the element through the context silences it unless the context is running,
+    // so take it over only once it is. Until then, or if that fails, the element plays
+    // on its own and only the live waveform is missing.
+    ctx
+      .resume()
+      .then(() => {
+        if (cancelled || ctx.state !== "running") return;
+        if (!sourceRef.current) {
+          sourceRef.current = ctx.createMediaElementSource(el);
+          sourceRef.current.connect(analyser);
+          analyser.connect(ctx.destination);
+        }
+        frame = requestAnimationFrame(tick);
+      })
+      .catch(() => undefined);
 
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
     };
-  }, [hasAudio, playing, candidate.audioUrl]);
+  }, [audioMode, playing, candidate.audioUrl]);
 
   useEffect(() => {
     return () => {
@@ -206,7 +223,7 @@ export function CandidateCard({
     };
   }, []);
 
-  const pill = STATUS_PILL[candidate.status];
+  const pill = STATUS_PILL[candidate.status as RenderedStatus];
 
   return (
     <article
@@ -225,7 +242,7 @@ export function CandidateCard({
             {candidate.rank || "•"}
           </div>
           <div className="min-w-0">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <h3 className="display-head min-w-0 truncate text-[15px] text-fg">{candidate.label}</h3>
               <span
                 className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium ${pill.cls}`}
@@ -304,10 +321,12 @@ export function CandidateCard({
       <div className="flex items-center gap-3">
         {hasAudio && (
           <audio
+            key={audioMode}
             ref={audioRef}
             src={candidate.audioUrl}
             preload="metadata"
-            crossOrigin="anonymous"
+            crossOrigin={audioMode === "analysed" ? "anonymous" : undefined}
+            onError={handleAudioError}
             onEnded={() => {
               const el = audioRef.current;
               if (el) el.currentTime = 0;
@@ -318,25 +337,33 @@ export function CandidateCard({
         )}
         <button
           onClick={onTogglePlay}
-          className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-accent text-bg transition-colors hover:opacity-90"
+          disabled={!hasAudio}
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-accent text-bg transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-subtle"
           aria-label={playing ? "Pause" : "Play"}
         >
           {playing ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4 translate-x-[1px]" />}
         </button>
-        <div className="min-w-0 flex-1">
-          <Waveform
-            seed={candidate.id}
-            progress={progress}
-            playing={playing}
-            levels={waveLevels}
-            bars={WAVEFORM_BARS}
-            onSeek={seekToFraction}
-          />
-          <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-subtle">
-            <span>{fmt(clampedTime)}</span>
-            <span>{fmt(effectiveDuration)}</span>
+        {hasAudio ? (
+          <div className="min-w-0 flex-1">
+            <Waveform
+              seed={candidate.id}
+              progress={progress}
+              playing={playing}
+              levels={waveLevels}
+              bars={WAVEFORM_BARS}
+              onSeek={seekToFraction}
+              valueText={`${fmt(clampedTime)} of ${fmt(effectiveDuration)}`}
+            />
+            <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-subtle">
+              <span>{fmt(clampedTime)}</span>
+              <span>{fmt(effectiveDuration)}</span>
+            </div>
           </div>
-        </div>
+        ) : (
+          <p role="status" className="rounded-full border border-warn/30 bg-warn/10 px-3 py-1 text-xs text-warn">
+            Preview unavailable
+          </p>
+        )}
       </div>
 
       {/* Downloads — WAV + a single DAW-ready multitrack .mid (attachments) */}
@@ -396,7 +423,13 @@ export function CandidateCard({
           onClick={onReject}
           icon={<XIcon className="h-3.5 w-3.5" />}
         />
-        <ActionButton label="Variant" tone="variant" onClick={onVariant} icon={<WandIcon className="h-3.5 w-3.5" />} />
+        <ActionButton
+          label={variantPending ? "Composing…" : "Variant"}
+          tone="variant"
+          disabled={variantPending}
+          onClick={onVariant}
+          icon={<WandIcon className="h-3.5 w-3.5" />}
+        />
         {candidate.traceUrl && (
           <ActionButton label="Trace" tone="trace" onClick={onTrace} icon={<TraceIcon className="h-3.5 w-3.5" />} />
         )}
@@ -424,19 +457,22 @@ function ActionButton({
   tone,
   icon,
   active,
+  disabled,
   onClick,
 }: {
   label: string;
   tone: keyof typeof TONES;
   icon: React.ReactNode;
   active?: boolean;
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       onClick={onClick}
+      disabled={disabled}
       className={[
-        "flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-xs font-medium transition-colors",
+        "flex items-center justify-center gap-1.5 rounded-xl border px-1 py-2.5 sm:px-2 max-sm:[&_svg]:hidden text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
         active ? ACTIVE_TONES[tone] : `border-line-2 bg-surface-2 text-muted ${TONES[tone]}`,
       ].join(" ")}
     >

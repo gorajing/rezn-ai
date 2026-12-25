@@ -37,6 +37,7 @@ from ..models import (
     RefineRequest,
     SelectFinalRequest,
 )
+from ..storage.artifact_prune import artifact_ttl_from_env, prune_batch_artifacts
 from ..storage.memory_store import InMemoryStore
 from ..tracing.weave_client import default_project_name, initialize_weave
 
@@ -166,11 +167,21 @@ def _rate_limit_enabled() -> bool:
 
 
 def _client_ip(request: Request) -> str:
-    """Best-effort client IP. Behind Railway/Vercel the real client is the first hop
-    in ``X-Forwarded-For``; fall back to the socket peer."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """The client IP the limiter keys on, taken only from a source the client cannot set.
+
+    ``X-Forwarded-For`` is never read: a caller can send its own and get a fresh budget
+    per request. Railway's edge overwrites ``X-Real-IP``, so that header is used there.
+    On any other proxy, name the header it overwrites in ``REZN_CLIENT_IP_HEADER``.
+    Otherwise the socket peer is used, which behind an undeclared proxy makes every
+    caller share one budget — too strict rather than bypassable.
+    """
+    header = os.getenv("REZN_CLIENT_IP_HEADER", "").strip()
+    if not header and os.getenv("RAILWAY_ENVIRONMENT_ID"):
+        header = "x-real-ip"
+    if header:
+        value = request.headers.get(header, "").strip()
+        if value:
+            return value
     return request.client.host if request.client else "unknown"
 
 
@@ -192,10 +203,20 @@ def _enforce_rate_limit(request: Request, scope: str) -> None:
             )
 
 
+def _prune_artifacts() -> None:
+    """Reclaim disk from expired batches. Off unless REZN_ARTIFACT_TTL_SECONDS is set;
+    runs after a generation so it never delays a request."""
+    prune_batch_artifacts(conductor.artifacts_root, store, artifact_ttl_from_env())
+
+
 # ── Health & doctor ─────────────────────────────────────────────────────────
 
 @app.get("/health")
 def health() -> dict[str, str]:
+    """Readiness for the platform healthcheck: 503 when a required Redis is down, since
+    no batch can be read or written without it. The full report is /api/doctor."""
+    if redis_required() and not store.ping():
+        raise HTTPException(status_code=503, detail="Redis is required but unreachable")
     return {"status": "ok", "weave_project": default_project_name()}
 
 
@@ -264,6 +285,7 @@ def create_batch(
     # Generate asynchronously: a slow synchronous generation outlasts the browser
     # connection. The request returns a 'running' batch immediately; the UI polls it.
     background.add_task(conductor.generate_batch, request, batch.batch_id)
+    background.add_task(_prune_artifacts)
     return batch
 
 
@@ -328,6 +350,8 @@ def approve_candidate(candidate_id: str) -> Candidate:
         return conductor.approve_candidate(candidate_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Candidate not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/candidates/{candidate_id}/reject", response_model=Candidate)
@@ -336,17 +360,25 @@ def reject_candidate(candidate_id: str, request: FeedbackRequest) -> Candidate:
         return conductor.reject_candidate(candidate_id, request.note)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Candidate not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/candidates/{candidate_id}/variant", response_model=Candidate)
-def request_variant(candidate_id: str, request: FeedbackRequest, http_request: Request) -> Candidate:
+def request_variant(
+    candidate_id: str, request: FeedbackRequest, http_request: Request, background: BackgroundTasks
+) -> Candidate:
+    """Request a variant — asynchronously, like POST /api/batches: returns a 'generating'
+    placeholder that joins the batch, and renders in the background. The UI polls the batch."""
     _enforce_rate_limit(http_request, "variant")
     try:
-        return conductor.request_variant(candidate_id, request.note)
+        child = conductor.begin_variant(candidate_id, request.note)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Candidate not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    background.add_task(conductor.generate_variant, child.candidate_id, request.note)
+    return child
 
 
 # ── Per-candidate downloads (WAV + combined multitrack MIDI) ──────────────────

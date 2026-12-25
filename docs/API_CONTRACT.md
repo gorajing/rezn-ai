@@ -73,7 +73,7 @@ summary = orchestrate_batch(brief, runs_root, run_title=..., base_seed=77)
 | GET | `/api/candidates/{candidate_id}` | One candidate: score detail, audio URL, trace link | candidate |
 | POST | `/api/candidates/{candidate_id}/approve` | Human approves | candidate |
 | POST | `/api/candidates/{candidate_id}/reject` | Human rejects, body `{ "reason": "..." }` | candidate |
-| POST | `/api/candidates/{candidate_id}/variant` | Request a refinement, body `{ "note": "..." }` | new candidate |
+| POST | `/api/candidates/{candidate_id}/variant` | Request a refinement, body `{ "note": "..." }`. Renders in the background: poll the batch until the placeholder leaves `generating` (`generated`, or `failed`) | placeholder candidate, `status: "generating"` |
 | POST | `/api/batches/{batch_id}/select-final` | Pick the final, body `{ "candidate_id": "..." }` | batch summary |
 | GET | `/api/doctor` | Readiness (weave, redis, fixtures) | doctor response |
 

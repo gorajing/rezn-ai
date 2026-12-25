@@ -96,3 +96,21 @@ def test_generate_batch_marks_failed_on_engine_error(redis_store, tmp_path):
     failed = cond.store.get_batch(pending.batch_id)
     assert failed.status == "failed"
     assert any(e.type == "batch.failed" for e in failed.events)
+
+
+def test_generate_refine_marks_the_child_failed_on_engine_error(
+    redis_store, fast_engine, tmp_path, monkeypatch
+):
+    cond = BatchConductor(store=redis_store, engine=fast_engine, artifacts_root=tmp_path)
+    parent = cond.start_batch(_req(2))
+    child = cond.begin_refine(parent.batch_id)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("synthesis blew up")
+
+    monkeypatch.setattr(fast_engine, "generate_variant", boom)
+    cond.generate_refine(parent.batch_id, child.batch_id)  # must not raise
+    failed = cond.store.get_batch(child.batch_id)
+    assert failed.status == "failed"
+    assert any(e.type == "batch.failed" for e in failed.events)
+    assert cond.store.get_batch(parent.batch_id).status == "ranked"

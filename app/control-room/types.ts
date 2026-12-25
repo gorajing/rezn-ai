@@ -3,11 +3,13 @@
 // src/rezn_ai/models.py) so this mock layer can be swapped for live data later.
 
 export type CandidateStatus =
+  | "generating"
   | "generated"
   | "approved"
   | "rejected"
   | "variant_requested"
-  | "final";
+  | "final"
+  | "failed";
 
 export type BatchStatus = "idle" | "generating" | "ranked" | "completed";
 

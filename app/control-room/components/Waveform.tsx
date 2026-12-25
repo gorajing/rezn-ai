@@ -16,6 +16,7 @@ type WaveformProps = {
   levels?: number[];
   bars?: number;
   onSeek?: (fraction: number) => void;
+  valueText?: string; // spoken position, e.g. "0:04 of 0:12"
   className?: string;
 };
 
@@ -38,6 +39,7 @@ export function Waveform({
   levels,
   bars = 44,
   onSeek,
+  valueText,
   className,
 }: WaveformProps) {
   const trackRef = useRef<HTMLDivElement>(null);
@@ -73,6 +75,7 @@ export function Waveform({
       aria-valuemin={interactive ? 0 : undefined}
       aria-valuemax={interactive ? 100 : undefined}
       aria-valuenow={interactive ? Math.round(progress * 100) : undefined}
+      aria-valuetext={interactive ? valueText : undefined}
       aria-hidden={interactive ? undefined : true}
       onPointerDown={interactive ? (e) => seekFromClientX(e.clientX) : undefined}
       onKeyDown={

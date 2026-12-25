@@ -7,25 +7,31 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "generate:api-types": "REZN_DISABLE_REDIS=true uv run python scripts/export_openapi.py .openapi.tmp.json && openapi-typescript .openapi.tmp.json -o app/lib/api-types.ts && rm .openapi.tmp.json"
+    "generate:api-types": "REZN_DISABLE_REDIS=true uv run python scripts/export_openapi.py .openapi.tmp.json && openapi-typescript .openapi.tmp.json -o app/lib/api-types.ts && rm .openapi.tmp.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "@copilotkit/react-core": "^1.59.5",
     "@copilotkit/react-ui": "^1.59.5",
     "@copilotkit/runtime": "^1.59.5",
-    "next": "16.2.7",
+    "next": "16.5.3",
     "react": "19.2.4",
     "react-dom": "19.2.4"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
-    "@types/node": "^20",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.4.0",
     "eslint": "^9",
-    "eslint-config-next": "16.2.7",
+    "eslint-config-next": "16.5.3",
+    "jsdom": "^31.3.0",
     "openapi-typescript": "^7.13.0",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^5.1.2"
   }
 }
