@@ -59,6 +59,26 @@ real-Redis integration tests, gated on `REZN_TEST_REDIS_URL` — not a coverage 
 
 ---
 
+## Backlog status (2026-12-25)
+
+The audit below is kept as written; its line numbers and "remaining" wording are historical.
+
+**Done in code:** P1 #1 (rate limiter), #2 (async variant), #3 (audio failures), #5 (small
+screens), #6 (frontend tests + CI). P2: poller timeout, variant loading state, audio fallback,
+the two untested failure branches, `/health` Redis check, artifact prune. P3: decorative
+indicators, Next.js boundaries, a11y + cleanup. Also fixed: refining could poll the *parent*
+batch while the request was in flight, mark it ranked, and never show the refined batch.
+
+**Not done, needs a decision or an account:**
+
+- P1 #4, purging production demo data: needs the production Redis and volume, and deletes data.
+- Error monitoring and a spend alert (P2): need a monitoring account and the provider dashboard.
+- Object storage and more than one replica (P3): needs a bucket; only useful at real demand.
+- CopilotKit advisories: `npm audit` still reports them with no compatible fix. The chat that
+  uses the package is off by default.
+
+---
+
 ## Remaining work (prioritized — audited 2026-06-11)
 
 **Historical assessment: no P0.** This is no longer true for hosted use because
@@ -123,5 +143,5 @@ hardens it for *wide* sharing, then adds robustness, then unblocks horizontal sc
 
 ## Verify your changes
 - Backend: `uv run --env-file .env pytest -q` (**419 collected — 415 pass / 4 skip** baseline).
-- Frontend: `npm run build` (no test runner yet — see P1).
+- Frontend: `npm run lint`, `npm test` (Vitest), `npm run build`.
 - Live: `curl .../api/doctor`; load `reznai.vercel.app`, run a brief, watch candidates stream in, refine, download a WAV + the `.mid`.

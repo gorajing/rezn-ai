@@ -68,3 +68,49 @@ def test_api_unthrottled_when_disabled(client, monkeypatch):
     body = {"brief": {"prompt": "dark hypnotic techno", "candidate_count": 1}}
     codes = [client.post("/api/batches", json=body).status_code for _ in range(4)]
     assert codes == [200, 200, 200, 200]
+
+
+# ── Client identity: only a header the proxy overwrites may be trusted ───────────
+
+
+def _force_limit(monkeypatch, main, per_min):
+    monkeypatch.setattr(main, "_rate_limit_enabled", lambda: True)
+    monkeypatch.setattr(main, "_RATE_PER_MIN", per_min)
+    monkeypatch.setattr(main, "_RATE_PER_DAY", 1000)
+
+
+def _post(client, headers):
+    body = {"brief": {"prompt": "dark hypnotic techno", "candidate_count": 1}}
+    return client.post("/api/batches", json=body, headers=headers).status_code
+
+
+def test_rotating_forwarded_for_does_not_reset_the_budget(client, monkeypatch):
+    from rezn_ai.api import main
+
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_ID", "env-test")
+    _force_limit(monkeypatch, main, 1)
+    real = {"X-Real-IP": "203.0.113.7"}
+    assert _post(client, {**real, "X-Forwarded-For": "1.1.1.1"}) == 200
+    assert _post(client, {**real, "X-Forwarded-For": "2.2.2.2"}) == 429
+
+
+def test_distinct_clients_behind_railway_have_their_own_budget(client, monkeypatch):
+    from rezn_ai.api import main
+
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_ID", "env-test")
+    _force_limit(monkeypatch, main, 1)
+    assert _post(client, {"X-Real-IP": "203.0.113.7"}) == 200
+    assert _post(client, {"X-Real-IP": "203.0.113.8"}) == 200
+
+
+def test_ip_headers_are_ignored_off_railway_unless_declared(client, monkeypatch):
+    from rezn_ai.api import main
+
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT_ID", raising=False)
+    monkeypatch.delenv("REZN_CLIENT_IP_HEADER", raising=False)
+    _force_limit(monkeypatch, main, 1)
+    assert _post(client, {"X-Real-IP": "1.1.1.1"}) == 200
+    assert _post(client, {"X-Real-IP": "2.2.2.2"}) == 429
+
+    monkeypatch.setenv("REZN_CLIENT_IP_HEADER", "Fly-Client-IP")
+    assert _post(client, {"Fly-Client-IP": "203.0.113.9"}) == 200

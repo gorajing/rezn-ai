@@ -16,15 +16,15 @@ function clock(ts: number): string {
   });
 }
 
-export function ActivityFeed({ events }: { events: ActivityEvent[] }) {
+export function ActivityFeed({ events, live }: { events: ActivityEvent[]; live: boolean }) {
   const ordered = [...events].reverse();
   return (
     <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-line bg-surface">
       <div className="flex items-center justify-between border-b border-line px-5 py-4">
         <h3 className="eyebrow text-[10px] text-muted">Live Activity</h3>
         <span className="eyebrow flex items-center gap-1.5 text-[9px] text-subtle">
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
-          streaming
+          <span className={`h-1.5 w-1.5 rounded-full ${live ? "animate-pulse bg-accent" : "bg-subtle"}`} />
+          {live ? "streaming" : "idle"}
         </span>
       </div>
 

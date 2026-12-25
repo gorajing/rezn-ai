@@ -65,3 +65,18 @@ def test_critique_fallback_is_deterministic(monkeypatch):
     a = critique(arrangement, metrics, BRIEF)
     b = critique(arrangement, metrics, BRIEF)
     assert a.critic_score == b.critic_score
+
+
+def test_complete_json_recovers_when_only_the_first_completion_is_bad():
+    from types import SimpleNamespace
+
+    from rezn_ai.agents.llm_agents import _complete_json
+
+    replies = iter(["sorry, no JSON here", '{"ok": true}'])
+
+    def create(**_):
+        message = SimpleNamespace(content=next(replies))
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    assert _complete_json(client, "model", []) == {"ok": True}

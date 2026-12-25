@@ -64,6 +64,7 @@ from .tracing.weave_client import (
     weave_turn,
 )
 from .models import (
+    UNRENDERED_STATUSES,
     Batch,
     BatchCreateRequest,
     BatchEvent,
@@ -665,13 +666,21 @@ class BatchConductor:
 
     # ── Human-in-the-loop curation ───────────────────────────────────────────
 
+    def _get_rendered(self, candidate_id: str) -> Candidate:
+        """Load a candidate that has music to judge. Raises KeyError when it is missing
+        and ValueError for a variant placeholder (still rendering, or failed)."""
+        candidate = self.store.get_candidate(candidate_id)
+        if candidate.status in UNRENDERED_STATUSES:
+            raise ValueError(f"candidate {candidate_id} has no finished render ({candidate.status})")
+        return candidate
+
     @weave_op("conductor.approve")
     def approve_candidate(self, candidate_id: str) -> Candidate:
         with self._agent_turn_for_candidate(candidate_id, user_message=f"Approve candidate {candidate_id}"):
             return self._do_approve_candidate(candidate_id)
 
     def _do_approve_candidate(self, candidate_id: str) -> Candidate:
-        candidate = self.store.get_candidate(candidate_id)
+        candidate = self._get_rendered(candidate_id)
         # Idempotent + terminal: a re-approve, or a stale approve after the
         # candidate was already approved/finalized, must not record a second taste
         # win nor downgrade a 'final' pick back to 'approved'.
@@ -694,7 +703,7 @@ class BatchConductor:
             return self._do_reject_candidate(candidate_id, note)
 
     def _do_reject_candidate(self, candidate_id: str, note: str = "") -> Candidate:
-        candidate = self.store.get_candidate(candidate_id)
+        candidate = self._get_rendered(candidate_id)
         # 'final' is terminal — a finalized pick cannot be rejected by a stale
         # request; a re-reject (same note) is idempotent.
         if candidate.status == "final":
@@ -719,7 +728,62 @@ class BatchConductor:
             return self._do_request_variant(candidate_id, note)
 
     def _do_request_variant(self, candidate_id: str, note: str = "") -> Candidate:
-        parent = self.store.get_candidate(candidate_id)
+        parent, salt = self._mark_variant_requested(candidate_id, note)
+        return self._render_variant(parent, salt, note)
+
+    def begin_variant(self, candidate_id: str, note: str = "") -> Candidate:
+        """Record the request and return a 'generating' placeholder child immediately —
+        the async (API) counterpart to request_variant. The placeholder joins the batch,
+        so a client polling the batch sees it turn into the finished variant."""
+        with self._agent_turn_for_candidate(candidate_id, user_message=f"Request variant of {candidate_id}"):
+            parent, salt = self._mark_variant_requested(candidate_id, note)
+        child = Candidate(
+            candidate_id=new_id("cand"),
+            batch_id=parent.batch_id,
+            strategy=parent.strategy,
+            # Carries the variant salt until the render replaces the placeholder. Fixing
+            # it here keeps two variants requested back to back from sharing a seed.
+            seed=salt,
+            key=parent.key,
+            mode=parent.mode,
+            tempo=parent.tempo,
+            status="generating",
+            parent_candidate_id=parent.candidate_id,
+        )
+        self.store.save_candidate(child)
+        return child
+
+    def generate_variant(self, child_id: str, note: str = "") -> None:
+        """Run the (slow) render for a begin_variant placeholder. Meant to run in a
+        background task: a failure is recorded on the placeholder, never raised."""
+        try:
+            child = self.store.get_candidate(child_id)
+            parent = self.store.get_candidate(child.parent_candidate_id or "")
+            if note:
+                parent.feedback = note  # this request's note, even if the parent was re-judged since
+            with self._agent_turn_for_candidate(
+                child_id, user_message=f"Generate variant of {parent.candidate_id}"
+            ):
+                self._render_variant(parent, child.seed, note, child_id=child_id)
+        except Exception as exc:  # noqa: BLE001 - background task records, never crashes
+            logger.exception("Variant generation failed for %s", child_id)
+            self._fail_candidate(child_id, exc)
+
+    def _fail_candidate(self, candidate_id: str, exc: Exception) -> None:
+        try:
+            candidate = self.store.get_candidate(candidate_id)
+            candidate.status = "failed"
+            self.store.save_candidate(candidate)
+            self._event(candidate.batch_id, "candidate.variant_failed",
+                        f"Variant of {candidate.strategy} failed — please try again.",
+                        {"candidate_id": candidate_id, "parent": candidate.parent_candidate_id,
+                         "error": str(exc)})
+        except Exception:  # noqa: BLE001 - the record may have expired, or the store is down
+            logger.warning("Could not record the failure of variant %s", candidate_id, exc_info=True)
+
+    def _mark_variant_requested(self, candidate_id: str, note: str) -> tuple[Candidate, int]:
+        """Record the curation signal on the parent. Returns it with the variant salt."""
+        parent = self._get_rendered(candidate_id)
         # 'final' is terminal — a finalized pick cannot be downgraded to
         # 'variant_requested' by a stale request.
         if parent.status == "final":
@@ -731,17 +795,23 @@ class BatchConductor:
         self._record_taste(parent, "variant", note=note)
         self._record_feedback(parent, reaction=None, note=f"variant requested: {note}" if note else "variant requested")
 
+        return parent, len(self.store.get_batch(parent.batch_id).candidates)
+
+    def _render_variant(
+        self, parent: Candidate, salt: int, note: str, *, child_id: str | None = None
+    ) -> Candidate:
         batch = self.store.get_batch(parent.batch_id)
-        salt = len(batch.candidates)
         result = self.engine.generate_variant(
             batch.brief, parent.batch_id, self.artifacts_root, parent, salt,
             taste=self._taste_vector(), policy_version=self._policy_version(),
         )
         child = self._to_candidate(result, parent.batch_id, parent_id=parent.candidate_id)
+        if child_id is not None:
+            child.candidate_id = child_id  # replace the placeholder in place
         self.store.save_candidate(child)
         self._event(parent.batch_id, "candidate.variant",
                     f"Generated variant of {parent.strategy} candidate (note: {note or 'none'}).",
-                    {"parent": candidate_id, "candidate_id": child.candidate_id})
+                    {"parent": parent.candidate_id, "candidate_id": child.candidate_id})
         return child
 
     @weave_op("conductor.select_final")
@@ -754,7 +824,7 @@ class BatchConductor:
 
     def _do_select_final(self, batch_id: str, candidate_id: str) -> Batch:
         batch = self.store.get_batch(batch_id)  # raises KeyError if missing
-        candidate = self.store.get_candidate(candidate_id)
+        candidate = self._get_rendered(candidate_id)
         if candidate.batch_id != batch_id:
             raise ValueError(
                 f"candidate {candidate_id} belongs to batch {candidate.batch_id}, not {batch_id}"
@@ -832,12 +902,16 @@ class BatchConductor:
         ):
             return self._do_refine_batch(parent_batch_id, candidate_count)
 
+    @staticmethod
+    def _rendered(candidates: list[Candidate]) -> list[Candidate]:
+        return [c for c in candidates if c.status not in UNRENDERED_STATUSES]
+
     def begin_refine(self, parent_batch_id: str, candidate_count: int | None = None) -> Batch:
         """Create the child batch record (status 'running') immediately and return it,
         without generating — the async (API) counterpart to refine_batch. Validates the
         parent here so the endpoint can reject bad input synchronously."""
         parent = self.store.get_batch(parent_batch_id)  # KeyError -> 404
-        if not parent.candidates:
+        if not self._rendered(parent.candidates):
             raise ValueError(f"batch {parent_batch_id} has no candidates to refine from")
         child = Batch(
             batch_id=new_id("batch"), brief=parent.brief, status="running",
@@ -874,7 +948,7 @@ class BatchConductor:
         feedback-aware preference score, and lineage stays traceable.
         """
         parent = self.store.get_batch(parent_batch_id)  # raises KeyError if missing
-        parent_candidates = parent.candidates
+        parent_candidates = self._rendered(parent.candidates)
         if not parent_candidates:
             raise ValueError(f"batch {parent_batch_id} has no candidates to refine from")
 

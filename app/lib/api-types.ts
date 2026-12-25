@@ -66,7 +66,9 @@ export interface paths {
         put?: never;
         /**
          * Refine Batch
-         * @description Generate a child batch from this batch's approve/reject feedback.
+         * @description Generate a child batch from this batch's approve/reject feedback — asynchronously,
+         *     like POST /api/batches: returns a 'running' child immediately and generates in the
+         *     background (a synchronous refine outlasts the browser connection). The UI polls it.
          */
         post: operations["refine_batch_api_batches__batch_id__refine_post"];
         delete?: never;
@@ -126,6 +128,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/candidates/{candidate_id}/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Audio
+         * @description Download the candidate's preview WAV as an attachment (so it saves rather than
+         *     plays — the browser ignores the <a download> attribute cross-origin).
+         */
+        get: operations["download_audio_api_candidates__candidate_id__audio_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/candidates/{candidate_id}/midi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Midi
+         * @description Download the candidate as one DAW-ready multitrack .mid, re-exported from its
+         *     stored arrangement (every part a named track in a single file).
+         */
+        get: operations["download_midi_api_candidates__candidate_id__midi_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/candidates/{candidate_id}/midi/{part}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Midi Stem
+         * @description Download one MIDI stem (e.g. bass/drums/harmony/lead/texture) as an attachment,
+         *     for pulling a single part into a DAW. The combined multitrack file is /midi.
+         */
+        get: operations["download_midi_stem_api_candidates__candidate_id__midi__part__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/candidates/{candidate_id}/reject": {
         parameters: {
             query?: never;
@@ -152,7 +217,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Request Variant */
+        /**
+         * Request Variant
+         * @description Request a variant — asynchronously, like POST /api/batches: returns a 'generating'
+         *     placeholder that joins the batch, and renders in the background. The UI polls the batch.
+         */
         post: operations["request_variant_api_candidates__candidate_id__variant_post"];
         delete?: never;
         options?: never;
@@ -250,7 +319,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Health */
+        /**
+         * Health
+         * @description Readiness for the platform healthcheck: 503 when a required Redis is down, since
+         *     no batch can be read or written without it. The full report is /api/doctor.
+         */
         get: operations["health_health_get"];
         put?: never;
         post?: never;
@@ -374,7 +447,7 @@ export interface components {
              * @default generated
              * @enum {string}
              */
-            status: "generated" | "approved" | "rejected" | "variant_requested" | "final";
+            status: "generating" | "generated" | "approved" | "rejected" | "variant_requested" | "final" | "failed";
             /** Strategy */
             strategy: string;
             /**
@@ -703,6 +776,100 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Candidate"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_audio_api_candidates__candidate_id__audio_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_midi_api_candidates__candidate_id__midi_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_midi_stem_api_candidates__candidate_id__midi__part__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: string;
+                part: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

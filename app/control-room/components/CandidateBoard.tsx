@@ -3,6 +3,7 @@
 import type { BatchStatus, Candidate } from "../types";
 import { EXAMPLE_PROMPTS, type ExamplePrompt } from "../ui-defaults";
 import { CandidateCard } from "./CandidateCard";
+import { PendingCard } from "./PendingCard";
 import { SparkIcon } from "./icons";
 
 // The brief that drove the active batch — surfaced so a chip's synced key/mode/
@@ -25,6 +26,7 @@ type CandidateBoardProps = {
   onVariant: (id: string) => void;
   onTrace: (id: string) => void;
   onSelectFinal: (id: string) => void;
+  onAudioError: (id: string, message: string) => void;
 };
 
 export function CandidateBoard(props: CandidateBoardProps) {
@@ -34,11 +36,12 @@ export function CandidateBoard(props: CandidateBoardProps) {
     return <EmptyState onExample={props.onExample} />;
   }
 
+  const rendered = candidates.filter((c) => c.status !== "generating" && c.status !== "failed");
   const approved = candidates.filter((c) => c.status === "approved" || c.status === "final").length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-end justify-between gap-6 border-b border-line px-8 pb-5 pt-6">
+      <div className="flex flex-col gap-4 border-b border-line px-4 pb-5 pt-5 sm:flex-row sm:items-end sm:justify-between sm:gap-6 sm:px-8 sm:pt-6">
         <div className="min-w-0">
           <p className="eyebrow text-[10px] text-subtle">Current brief</p>
           <h2 className="display-head mt-2 truncate text-2xl text-fg">{prompt ?? "Untitled batch"}</h2>
@@ -55,8 +58,8 @@ export function CandidateBoard(props: CandidateBoardProps) {
           )}
         </div>
         {batchStatus !== "generating" && (
-          <div className="flex shrink-0 items-center gap-6 text-right">
-            <Stat label="Candidates" value={String(candidates.length)} />
+          <div className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-3 sm:text-right">
+            <Stat label="Candidates" value={String(rendered.length)} />
             <Stat label="Approved" value={String(approved)} />
             {props.canRefine && (
               <button
@@ -72,24 +75,30 @@ export function CandidateBoard(props: CandidateBoardProps) {
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8 pt-6">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-5 sm:px-8 sm:pt-6">
         {batchStatus === "generating" ? (
           <SkeletonGrid count={skeletonCount} />
         ) : (
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-            {candidates.map((c) => (
-              <CandidateCard
-                key={c.id}
-                candidate={c}
-                playing={playingId === c.id}
-                onTogglePlay={() => props.onTogglePlay(c.id)}
-                onApprove={() => props.onApprove(c.id)}
-                onReject={() => props.onReject(c.id)}
-                onVariant={() => props.onVariant(c.id)}
-                onTrace={() => props.onTrace(c.id)}
-                onSelectFinal={() => props.onSelectFinal(c.id)}
-              />
-            ))}
+            {candidates.map((c) =>
+              c.status === "generating" || c.status === "failed" ? (
+                <PendingCard key={c.id} candidate={c} />
+              ) : (
+                <CandidateCard
+                  key={c.id}
+                  candidate={c}
+                  playing={playingId === c.id}
+                  variantPending={candidates.some((v) => v.parentId === c.id && v.status === "generating")}
+                  onTogglePlay={() => props.onTogglePlay(c.id)}
+                  onApprove={() => props.onApprove(c.id)}
+                  onReject={() => props.onReject(c.id)}
+                  onVariant={() => props.onVariant(c.id)}
+                  onTrace={() => props.onTrace(c.id)}
+                  onSelectFinal={() => props.onSelectFinal(c.id)}
+                  onAudioError={(message) => props.onAudioError(c.id, message)}
+                />
+              ),
+            )}
           </div>
         )}
       </div>
